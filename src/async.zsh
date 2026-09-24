@@ -48,10 +48,27 @@ _zsh_autosuggest_async_request() {
 	is-at-least 5.8 || command true
 
 	# Read the pid from the child process
-	read _ZSH_AUTOSUGGEST_CHILD_PID <&$_ZSH_AUTOSUGGEST_ASYNC_FD
+	_zsh_autosuggest_async_read_pid
 
 	# When the fd is readable, call the response handler
 	zle -F "$_ZSH_AUTOSUGGEST_ASYNC_FD" _zsh_autosuggest_async_response
+}
+
+# The `read` builtin resets the terminal attributes with TCSADRAIN when it
+# runs inside zle, which blocks until the terminal has consumed all pending
+# output. Use `sysread` from zsh/system when available so that reading from
+# the pipe never touches the terminal.
+_zsh_autosuggest_async_read_pid() {
+	if (( ! $+builtins[sysread] )); then
+		read _ZSH_AUTOSUGGEST_CHILD_PID <&$_ZSH_AUTOSUGGEST_ASYNC_FD
+		return
+	fi
+
+	local char
+	_ZSH_AUTOSUGGEST_CHILD_PID=
+	while sysread -s 1 -i $_ZSH_AUTOSUGGEST_ASYNC_FD char && [[ "$char" != $'\n' ]]; do
+		_ZSH_AUTOSUGGEST_CHILD_PID+=$char
+	done
 }
 
 # Called when new data is ready to be read from the pipe
@@ -64,7 +81,14 @@ _zsh_autosuggest_async_response() {
 
 	if [[ -z "$2" || "$2" == "hup" ]]; then
 		# Read everything from the fd and give it as a suggestion
-		IFS='' read -rd '' -u $1 suggestion
+		if (( $+builtins[sysread] )); then
+			local chunk
+			while sysread -i $1 chunk; do
+				suggestion+=$chunk
+			done
+		else
+			IFS='' read -rd '' -u $1 suggestion
+		fi
 		zle autosuggest-suggest -- "$suggestion"
 
 		# Close the fd
